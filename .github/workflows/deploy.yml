@@ -1,0 +1,45 @@
+# Builds the documentation of nervure (https://github.com/nervurejs/nervure) and publishes it at https://nervurejs.github.io.
+# Checks every 30 minutes for a new commit on nervure's main branch; can also be started by hand.
+name: Publish the documentation
+on:
+  schedule: [{ cron: '*/30 * * * *' }]
+  workflow_dispatch:
+    inputs:
+      force: { description: 'Build even if nothing changed', type: boolean, default: false }
+  push: { branches: [main] }
+permissions: { contents: read, pages: write, id-token: write }
+concurrency: { group: pages, cancel-in-progress: false }
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    outputs:
+      sha: ${{ steps.sha.outputs.sha }}
+      build: ${{ steps.sha.outputs.build }}
+    steps:
+      - id: sha
+        run: |
+          sha=$(git ls-remote https://github.com/nervurejs/nervure.git refs/heads/main | cut -f1)
+          live=$(curl -fsS https://nervurejs.github.io/commit.txt 2>/dev/null | tr -d '[:space:]' || true)
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          if [ "$sha" != "$live" ] || [ "${{ github.event_name }}" = push ] || [ "${{ inputs.force }}" = true ]; then echo "build=true" >> "$GITHUB_OUTPUT"; else echo "build=false" >> "$GITHUB_OUTPUT"; fi
+  build:
+    needs: check
+    if: needs.check.outputs.build == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with: { repository: nervurejs/nervure, ref: '${{ needs.check.outputs.sha }}', fetch-depth: 0 }
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm }
+      - run: npm ci
+      - run: npm run docs:build
+      - run: echo "${{ needs.check.outputs.sha }}" > docs/.vitepress/dist/commit.txt
+      - uses: actions/upload-pages-artifact@v3
+        with: { path: docs/.vitepress/dist }
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment: { name: github-pages, url: '${{ steps.deployment.outputs.page_url }}' }
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4
